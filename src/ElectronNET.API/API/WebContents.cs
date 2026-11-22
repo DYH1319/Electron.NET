@@ -78,6 +78,25 @@ public class WebContents : ApiBase
     }
 
     /// <summary>
+    /// Emitted when a navigation, redirect or window.open was blocked because its URL starts with one of
+    /// the prefixes passed to <see cref="InterceptNavigation"/>. The argument is the full URL.
+    /// </summary>
+    public event Action<string> OnNavigationIntercepted
+    {
+        add => AddEvent(value, Id);
+        remove => RemoveEvent(value, Id);
+    }
+
+    /// <summary>
+    /// Blocks main-frame navigations, redirects and window.open calls whose URL starts with one of the
+    /// prefixes (case-insensitive) and raises <see cref="OnNavigationIntercepted"/> instead. Also denies every
+    /// other window.open. Subscribe to the event before calling this, and before loading the page.
+    /// Meant for OAuth flows that end on a custom scheme the OS knows nothing about.
+    /// </summary>
+    public void InterceptNavigation(params string[] urlPrefixes)
+        => BridgeConnector.Socket.Emit("webContents-interceptNavigation", Id, urlPrefixes);
+
+    /// <summary>
     /// Emitted after a server side redirect occurs during navigation. For example a 302 redirect.
     /// </summary>
     public event Action<string> OnDidRedirectNavigation

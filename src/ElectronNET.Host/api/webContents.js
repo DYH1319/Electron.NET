@@ -78,6 +78,29 @@ module.exports = (socket) => {
             electronSocket.emit("webContents-willRedirect" + id, url);
         });
     });
+    // Blocks main-frame navigations, redirects and window.open calls whose URL starts with one of the
+    // prefixes (case-insensitive) and reports the URL instead. Used for OAuth flows that end on a custom
+    // scheme (e.g. npf…://auth): without preventDefault Electron hands the URL to the OS, which shows an
+    // "open with" prompt for a scheme nothing is registered for.
+    socket.on("webContents-interceptNavigation", (id, prefixes) => {
+        const contents = getWindowById(id).webContents;
+        const lowered = (prefixes !== null && prefixes !== void 0 ? prefixes : []).map((prefix) => String(prefix).toLowerCase());
+        const matches = (url) => lowered.some((prefix) => String(url).toLowerCase().startsWith(prefix));
+        const intercept = (event, url) => {
+            if (!matches(url))
+                return;
+            event.preventDefault();
+            electronSocket.emit("webContents-navigationIntercepted" + id, url);
+        };
+        contents.on("will-navigate", intercept);
+        contents.on("will-redirect", intercept);
+        contents.setWindowOpenHandler(({ url }) => {
+            if (matches(url)) {
+                electronSocket.emit("webContents-navigationIntercepted" + id, url);
+            }
+            return { action: "deny" };
+        });
+    });
     socket.on("register-webContents-didFailLoad", (id) => {
         const browserWindow = getWindowById(id);
         browserWindow.webContents.removeAllListeners("did-fail-load");
