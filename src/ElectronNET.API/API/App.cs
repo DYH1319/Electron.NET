@@ -588,6 +588,38 @@ namespace ElectronNET.API
             return await this.InvokeAsync<string>().ConfigureAwait(false);
         }
 
+        /// <summary>Configure a session before any window uses it. An empty partition selects the default session.</summary>
+        public async Task SetSessionProxyAsync(string partition, bool cache, ProxyConfig configuration)
+        {
+            var result = await SessionProxyRequestAsync("app-set-session-proxy", new { partition, cache, configuration }).ConfigureAwait(false);
+            if (result != "ok") throw new InvalidOperationException("Electron could not configure the session proxy.");
+        }
+
+        /// <summary>Return Chromium's proxy resolution for a URL in the named session.</summary>
+        public async Task<string> ResolveSessionProxyAsync(string partition, bool cache, string url)
+        {
+            var result = await SessionProxyRequestAsync("app-resolve-session-proxy", new { partition, cache, url }).ConfigureAwait(false);
+            if (string.IsNullOrEmpty(result)) throw new InvalidOperationException("Electron could not resolve the session proxy.");
+            return result;
+        }
+
+        private static async Task<string> SessionProxyRequestAsync(string channel, object request)
+        {
+            var socket = BridgeConnector.Socket;
+            var reply = channel + "-completed-" + Guid.NewGuid().ToString("N");
+            var completion = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            socket.Once<string>(reply, value => completion.TrySetResult(value));
+            try
+            {
+                socket.Emit(channel, reply, request);
+                return await completion.Task.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+            }
+            finally
+            {
+                socket.Off(reply);
+            }
+        }
+
         /// <summary>
         /// Adds path to the recent documents list. This list is managed by the OS. On Windows you can visit the
         /// list from the task bar, and on macOS you can visit it from dock menu.

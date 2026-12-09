@@ -1,9 +1,34 @@
 "use strict";
+const electron_1 = require("electron");
 let isQuitWindowAllClosed = true;
 let electronSocket;
 let appWindowAllClosedEventId;
 module.exports = (socket, app) => {
     electronSocket = socket;
+    const proxySession = (partition, cache) => partition ? electron_1.session.fromPartition(partition, { cache }) : electron_1.session.defaultSession;
+    let proxyUpdate = Promise.resolve();
+    socket.on("app-set-session-proxy", (reply, { partition, cache, configuration }) => {
+        proxyUpdate = proxyUpdate.then(async () => {
+            try {
+                const target = proxySession(partition, cache);
+                await target.setProxy(configuration);
+                await target.closeAllConnections();
+                socket.emit(reply, "ok");
+            }
+            catch {
+                socket.emit(reply, "");
+            }
+        });
+    });
+    socket.on("app-resolve-session-proxy", async (reply, { partition, cache, url }) => {
+        try {
+            await proxyUpdate;
+            socket.emit(reply, await proxySession(partition, cache).resolveProxy(url));
+        }
+        catch {
+            socket.emit(reply, "");
+        }
+    });
     // By default, quit when all windows are closed
     app.on("window-all-closed", () => {
         // On macOS it is common for applications and their menu bar

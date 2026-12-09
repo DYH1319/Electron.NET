@@ -1,5 +1,6 @@
 import type { Socket } from "net";
 import {
+  session,
   RelaunchOptions,
   LoginItemSettingsOptions,
   Settings,
@@ -12,6 +13,32 @@ let appWindowAllClosedEventId: string;
 
 export = (socket: Socket, app: Electron.App) => {
   electronSocket = socket;
+
+  const proxySession = (partition: string, cache: boolean) =>
+    partition ? session.fromPartition(partition, { cache }) : session.defaultSession;
+
+  let proxyUpdate: Promise<void> = Promise.resolve();
+  socket.on("app-set-session-proxy", (reply, { partition, cache, configuration }) => {
+    proxyUpdate = proxyUpdate.then(async () => {
+      try {
+        const target = proxySession(partition, cache);
+        await target.setProxy(configuration);
+        await target.closeAllConnections();
+        socket.emit(reply, "ok");
+      } catch {
+        socket.emit(reply, "");
+      }
+    });
+  });
+
+  socket.on("app-resolve-session-proxy", async (reply, { partition, cache, url }) => {
+    try {
+      await proxyUpdate;
+      socket.emit(reply, await proxySession(partition, cache).resolveProxy(url));
+    } catch {
+      socket.emit(reply, "");
+    }
+  });
 
   // By default, quit when all windows are closed
   app.on("window-all-closed", () => {
