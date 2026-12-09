@@ -1,6 +1,20 @@
 "use strict";
 const electron_updater_1 = require("electron-updater");
 let electronSocket;
+async function applyProxy(configuration) {
+    if (!configuration)
+        return;
+    try {
+        await electron_updater_1.autoUpdater.netSession.setProxy(configuration);
+    }
+    catch (error) {
+        electron_updater_1.autoUpdater.emit("error", error);
+        throw error;
+    }
+}
+function errorMessage(error) {
+    return error instanceof Error ? error.message : String(error);
+}
 function normalize(updateInfo) {
     if (typeof updateInfo?.releaseNotes === "string") {
         updateInfo.releaseNotes = [{ note: updateInfo.releaseNotes }];
@@ -107,23 +121,29 @@ module.exports = (socket) => {
             electronSocket.emit("autoUpdater-checkForUpdatesAndNotifyError" + guid, error);
         });
     });
-    socket.on("autoUpdater-checkForUpdates", async (guid) => {
-        electron_updater_1.autoUpdater
-            .checkForUpdates()
-            .then((updateCheckResult) => {
-            normalize(updateCheckResult?.updateInfo);
-            electronSocket.emit("autoUpdater-checkForUpdates-completed" + guid, updateCheckResult);
-        })
-            .catch((error) => {
-            electronSocket.emit("autoUpdater-checkForUpdatesError" + guid, error);
-        });
+    socket.on("autoUpdater-checkForUpdates", async (guid, proxyConfig) => {
+        try {
+            await applyProxy(proxyConfig);
+            const result = await electron_updater_1.autoUpdater.checkForUpdates();
+            normalize(result?.updateInfo);
+            electronSocket.emit("autoUpdater-checkForUpdates-completed" + guid, result);
+        }
+        catch (error) {
+            electronSocket.emit("autoUpdater-checkForUpdatesError" + guid, errorMessage(error));
+        }
     });
     socket.on("autoUpdater-quitAndInstall", async (isSilent, isForceRunAfter) => {
         electron_updater_1.autoUpdater.quitAndInstall(isSilent, isForceRunAfter);
     });
-    socket.on("autoUpdater-downloadUpdate", async (guid) => {
-        const downloadedPath = await electron_updater_1.autoUpdater.downloadUpdate();
-        electronSocket.emit("autoUpdater-downloadUpdate-completed" + guid, downloadedPath);
+    socket.on("autoUpdater-downloadUpdate", async (guid, proxyConfig) => {
+        try {
+            await applyProxy(proxyConfig);
+            const paths = await electron_updater_1.autoUpdater.downloadUpdate();
+            electronSocket.emit("autoUpdater-downloadUpdate-completed" + guid, paths);
+        }
+        catch (error) {
+            electronSocket.emit("autoUpdater-downloadUpdateError" + guid, errorMessage(error));
+        }
     });
     socket.on("autoUpdater-getFeedURL", async (guid) => {
         const feedUrl = await electron_updater_1.autoUpdater.getFeedURL();

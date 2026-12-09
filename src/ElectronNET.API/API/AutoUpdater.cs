@@ -266,7 +266,10 @@ namespace ElectronNET.API
         /// Asks the server whether there is an update.
         /// </summary>
         /// <returns></returns>
-        public Task<UpdateCheckResult> CheckForUpdatesAsync()
+        public Task<UpdateCheckResult> CheckForUpdatesAsync() => CheckForUpdatesAsync(null);
+
+        /// <summary>Applies the proxy to the updater's session before checking for updates.</summary>
+        public Task<UpdateCheckResult> CheckForUpdatesAsync(ProxyConfig proxyConfig)
         {
             var taskCompletionSource = new TaskCompletionSource<UpdateCheckResult>();
             string guid = Guid.NewGuid().ToString();
@@ -291,7 +294,7 @@ namespace ElectronNET.API
                 taskCompletionSource.SetException(new Exception(message));
             });
 
-            BridgeConnector.Socket.Emit("autoUpdater-checkForUpdates", guid);
+            BridgeConnector.Socket.Emit("autoUpdater-checkForUpdates", guid, proxyConfig);
 
             return taskCompletionSource.Task;
         }
@@ -350,14 +353,26 @@ namespace ElectronNET.API
         /// Start downloading update manually. You can use this method if "AutoDownload" option is set to "false".
         /// </summary>
         /// <returns>Path to downloaded file.</returns>
-        public Task<string> DownloadUpdateAsync()
+        public Task<string> DownloadUpdateAsync() => DownloadUpdateAsync(null);
+
+        /// <summary>Applies the proxy to the updater's session before downloading an update.</summary>
+        public Task<string> DownloadUpdateAsync(ProxyConfig proxyConfig)
         {
             var tcs = new TaskCompletionSource<string>();
             string guid = Guid.NewGuid().ToString();
 
             // electron-updater resolves with every downloaded file, the update itself first
-            BridgeConnector.Socket.Once<string[]>("autoUpdater-downloadUpdate-completed" + guid, paths => tcs.SetResult(paths?.FirstOrDefault()));
-            BridgeConnector.Socket.Emit("autoUpdater-downloadUpdate", guid);
+            BridgeConnector.Socket.Once<string[]>("autoUpdater-downloadUpdate-completed" + guid, paths =>
+            {
+                BridgeConnector.Socket.Off("autoUpdater-downloadUpdateError" + guid);
+                tcs.SetResult(paths?.FirstOrDefault());
+            });
+            BridgeConnector.Socket.Once<string>("autoUpdater-downloadUpdateError" + guid, error =>
+            {
+                BridgeConnector.Socket.Off("autoUpdater-downloadUpdate-completed" + guid);
+                tcs.SetException(new Exception(error));
+            });
+            BridgeConnector.Socket.Emit("autoUpdater-downloadUpdate", guid, proxyConfig);
 
             return tcs.Task;
         }
