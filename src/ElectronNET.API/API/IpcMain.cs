@@ -200,9 +200,22 @@ namespace ElectronNET.API
             RegisterHandle(channel, listener);
         }
 
-        private static void RegisterHandle(string channel, Func<object, Task<object>> listener)
+        /// <summary>
+        /// Registers a handler with a custom response deadline in milliseconds. Zero disables the
+        /// response deadline for operations such as native dialogs. A disconnect still rejects the invoke.
+        /// </summary>
+        public void Handle(string channel, Func<object, Task<object>> listener, int responseTimeoutMs)
         {
-            BridgeConnector.Socket.Emit("registerHandleIpcMainChannel", channel);
+            if (responseTimeoutMs < 0) throw new ArgumentOutOfRangeException(nameof(responseTimeoutMs));
+            RegisterHandle(channel, listener, responseTimeoutMs);
+        }
+
+        private static void RegisterHandle(string channel, Func<object, Task<object>> listener, int? responseTimeoutMs = null)
+        {
+            if (responseTimeoutMs is { } timeout)
+                BridgeConnector.Socket.Emit("registerHandleIpcMainChannel", channel, timeout);
+            else
+                BridgeConnector.Socket.Emit("registerHandleIpcMainChannel", channel);
             BridgeConnector.Socket.On<JsonElement>(channel, args => _ = RespondAsync(channel, args, listener));
         }
 

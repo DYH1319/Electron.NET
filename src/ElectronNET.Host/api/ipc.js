@@ -3,17 +3,12 @@ const electron_1 = require("electron");
 let electronSocket;
 // Each invoke carries a request id that .NET sends back, so replies can't reach the wrong caller.
 // Calls on one channel still run in order, because handlers such as settings writes rely on it
-// and several renderers (windows) can't coordinate that themselves. A slow handler only holds up
-// its channel for this long; its reply still reaches its own caller.
+// and several renderers (windows) can't coordinate that themselves. Limit both the wait for a turn
+// and the wait for a reply. A response deadline does not cancel work already dispatched to .NET.
 const HANDLE_TURN_TIMEOUT_MS = 30000;
-const handleQueues = new Map();
-const pendingInvokes = new Map();
+const DEFAULT_RESPONSE_TIMEOUT_MS = 120000;
+const registeredInvokeChannels = new Set();
 let lastRequestId = 0;
-function takePendingInvoke(requestId) {
-    const pending = pendingInvokes.get(requestId);
-    pendingInvokes.delete(requestId);
-    return pending;
-}
 function waitForTurn(previous) {
     let timer;
     const timeout = new Promise((resolve) => {
@@ -23,6 +18,21 @@ function waitForTurn(previous) {
 }
 module.exports = (socket) => {
     electronSocket = socket;
+    const pendingInvokes = new Map();
+    const handleQueues = new Map();
+    const replyChannels = new Set();
+    function takePendingInvoke(requestId) {
+        const pending = pendingInvokes.get(requestId);
+        pendingInvokes.delete(requestId);
+        clearTimeout(pending?.timer);
+        return pending;
+    }
+    socket.on("disconnect", () => {
+        for (const requestId of pendingInvokes.keys()) {
+            takePendingInvoke(requestId)?.reject(new Error("ERR_IPC_BRIDGE_DISCONNECTED"));
+        }
+        handleQueues.clear();
+    });
     socket.on("registerIpcMainChannel", (channel) => {
         electron_1.ipcMain.on(channel, (event, args) => {
             electronSocket.emit(channel, [event.preventDefault(), args]);
@@ -66,26 +76,48 @@ module.exports = (socket) => {
             view.webContents.send(channel, ...data);
         }
     });
-    socket.on("registerHandleIpcMainChannel", (channel) => {
-        socket.on(channel + "Handle", (requestId, result) => {
-            takePendingInvoke(requestId)?.resolve(result);
-        });
-        socket.on(channel + "HandleError", (requestId, message) => {
-            takePendingInvoke(requestId)?.reject(new Error(message));
-        });
+    socket.on("registerHandleIpcMainChannel", (channel, responseTimeoutMs = DEFAULT_RESPONSE_TIMEOUT_MS) => {
+        if (!replyChannels.has(channel)) {
+            replyChannels.add(channel);
+            socket.on(channel + "Handle", (requestId, result) => {
+                takePendingInvoke(requestId)?.resolve(result);
+            });
+            socket.on(channel + "HandleError", (requestId, message) => {
+                takePendingInvoke(requestId)?.reject(new Error(message));
+            });
+        }
+        if (registeredInvokeChannels.has(channel))
+            electron_1.ipcMain.removeHandler(channel);
+        registeredInvokeChannels.add(channel);
         electron_1.ipcMain.handle(channel, (event, args) => {
             const previous = handleQueues.get(channel) ?? Promise.resolve();
             const current = waitForTurn(previous).then(() => new Promise((resolve, reject) => {
+                if (!socket.connected) {
+                    reject(new Error("ERR_IPC_BRIDGE_DISCONNECTED"));
+                    return;
+                }
                 const requestId = `r${++lastRequestId}`;
-                pendingInvokes.set(requestId, { resolve, reject });
-                electronSocket.emit(channel, [
-                    event.preventDefault(),
-                    args,
-                    requestId,
-                ]);
+                const pending = { resolve, reject };
+                pendingInvokes.set(requestId, pending);
+                if (responseTimeoutMs > 0) {
+                    pending.timer = setTimeout(() => {
+                        takePendingInvoke(requestId)?.reject(new Error("ERR_IPC_RESPONSE_TIMEOUT"));
+                    }, responseTimeoutMs);
+                }
+                try {
+                    socket.emit(channel, [event.preventDefault(), args, requestId]);
+                }
+                catch (error) {
+                    takePendingInvoke(requestId)?.reject(error instanceof Error ? error : new Error(String(error)));
+                }
             }));
             // A failed call only fails its own caller, not the ones queued behind it
-            handleQueues.set(channel, current.catch(() => undefined));
+            const tail = current.catch(() => undefined);
+            handleQueues.set(channel, tail);
+            void tail.then(() => {
+                if (handleQueues.get(channel) === tail)
+                    handleQueues.delete(channel);
+            });
             return current;
         });
     });
@@ -101,6 +133,7 @@ module.exports = (socket) => {
         });
     });
     socket.on("removeHandlerIpcMainChannel", (channel) => {
+        registeredInvokeChannels.delete(channel);
         electron_1.ipcMain.removeHandler(channel);
     });
     // Integration helpers: programmatically click menu items from renderer tests
